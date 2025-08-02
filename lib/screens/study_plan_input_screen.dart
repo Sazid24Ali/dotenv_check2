@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'dart:math';
+import 'dart:convert'; // Import this to use json.encode
 import '../models/syllabus_analyzer_models.dart';
 import '../models/study_plan_models.dart';
 import '../utils/study_plan_generator.dart';
@@ -9,6 +10,7 @@ import 'study_plan_display_screen.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:dotenv_check/main.dart';
 import 'package:timezone/timezone.dart' as tz;
+import 'package:collection/collection.dart';
 
 class StudyPlanInputScreen extends StatefulWidget {
   final SyllabusAnalysisResponse syllabus;
@@ -296,29 +298,40 @@ class _StudyPlanInputScreenState extends State<StudyPlanInputScreen> {
     await flutterLocalNotificationsPlugin.cancelAll();
     int notificationId = 0;
 
+    final Map<DateTime, List<StudySession>> sessionsByDate = {};
     for (var session in sessions) {
-      if (session.scheduledDate != null && session.scheduledStartTime != null) {
-        final List<String> timeParts = session.scheduledStartTime!.split(':');
+      if (session.scheduledDate != null) {
+        final normalizedDate = DateTime(
+          session.scheduledDate!.year,
+          session.scheduledDate!.month,
+          session.scheduledDate!.day,
+        );
+        sessionsByDate.putIfAbsent(normalizedDate, () => []).add(session);
+      }
+    }
+
+    // Iterate through each day's sessions to find the first one
+    for (var date in sessionsByDate.keys) {
+      final firstSessionOfDay = sessionsByDate[date]?.firstOrNull;
+      if (firstSessionOfDay != null &&
+          firstSessionOfDay.scheduledStartTime != null) {
+        final List<String> timeParts = firstSessionOfDay.scheduledStartTime!
+            .split(':');
         final int hour = int.parse(timeParts[0]);
         final int minute = int.parse(timeParts[1]);
 
         final scheduledDateTime = DateTime(
-          session.scheduledDate!.year,
-          session.scheduledDate!.month,
-          session.scheduledDate!.day,
+          firstSessionOfDay.scheduledDate!.year,
+          firstSessionOfDay.scheduledDate!.month,
+          firstSessionOfDay.scheduledDate!.day,
           hour,
           minute,
         );
 
         if (scheduledDateTime.isAfter(DateTime.now())) {
-          final String title = session.isRevision
-              ? 'Study Revision Time!'
-              : session.isBreak
-              ? 'Break Time!'
-              : 'Time to Study: ${session.topic?.topic ?? 'A Topic'}';
-
+          const String title = 'Daily Study Time Starts!';
           final String body =
-              'Your session for ${session.unitName} starts now. Allocated: ${session.allocatedTimeMinutes} mins.';
+              'Your first session of the day starts now. Don\'t forget your plan!';
 
           const AndroidNotificationDetails androidDetails =
               AndroidNotificationDetails(
@@ -341,14 +354,20 @@ class _StudyPlanInputScreenState extends State<StudyPlanInputScreen> {
             body,
             tz.TZDateTime.from(scheduledDateTime, tz.local),
             platformDetails,
-            payload: 'session_id_$notificationId',
+            payload: json.encode({
+              'alarmId': notificationId,
+              'title': title,
+              'date': scheduledDateTime.toIso8601String(),
+              'time': firstSessionOfDay.scheduledStartTime,
+              'planTitle': _planTitle,
+            }),
             uiLocalNotificationDateInterpretation:
                 UILocalNotificationDateInterpretation.absoluteTime,
             androidAllowWhileIdle: true,
           );
 
           print(
-            'DEBUG: Scheduled notification for ${session.topic?.topic ?? (session.isRevision ? 'Revision' : 'Break')} at ${scheduledDateTime.toLocal()}',
+            'DEBUG: Scheduled notification for daily study start time at ${scheduledDateTime.toLocal()}',
           );
         }
       }

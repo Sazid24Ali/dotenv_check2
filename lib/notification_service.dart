@@ -15,6 +15,37 @@ class NotificationService {
     const initSettings = InitializationSettings(android: androidInit);
 
     await _notifications.initialize(initSettings);
+
+    // Explicitly create a notification channel for alarms with a custom sound
+    const AndroidNotificationChannel alarmChannel = AndroidNotificationChannel(
+      'alarm_channel', // Same ID as used in alarms_screen.dart
+      'Alarm Reminders',
+      description: 'Daily alarms for custom reminders.',
+      importance: Importance.max,
+      sound: RawResourceAndroidNotificationSound('alarm_sound'),
+      playSound: true,
+    );
+
+    // Also create the study plan channel explicitly
+    const AndroidNotificationChannel studyChannel = AndroidNotificationChannel(
+      'study_channel_id', // Same ID as used in study_plan_input_screen.dart
+      'Study Reminders',
+      description: 'Notifications for your scheduled study sessions',
+      importance: Importance.high,
+      playSound: true,
+    );
+
+    await _notifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
+        ?.createNotificationChannel(alarmChannel);
+
+    await _notifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
+        ?.createNotificationChannel(studyChannel);
   }
 
   static Future<void> scheduleAlarm({
@@ -28,16 +59,14 @@ class NotificationService {
       title,
       body,
       tz.TZDateTime.from(scheduledTime, tz.local),
-      NotificationDetails(
+      const NotificationDetails(
         android: AndroidNotificationDetails(
-          'alarm_channel_id',
-          'Alarm Channel',
-          channelDescription: 'Alarm Notifications',
+          'alarm_channel', // Correct channel ID
+          'Alarm Reminders',
+          channelDescription: 'Daily alarms for custom reminders.',
           importance: Importance.max,
           priority: Priority.high,
           fullScreenIntent: true,
-          sound: RawResourceAndroidNotificationSound('custom_ringtone'),
-          playSound: true,
         ),
       ),
       androidAllowWhileIdle: true,

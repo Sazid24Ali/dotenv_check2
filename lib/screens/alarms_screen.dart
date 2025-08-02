@@ -5,6 +5,26 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:dotenv_check/main.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'package:collection/collection.dart';
+
+// Helper class to store parsed alarm data
+class ParsedAlarm {
+  final int id;
+  final String title;
+  final String? date;
+  final String? time;
+  final String alarmType; // e.g., 'Study Plan Alarm', 'Custom Alarm'
+  final String? planTitle;
+
+  ParsedAlarm({
+    required this.id,
+    required this.title,
+    this.date,
+    this.time,
+    required this.alarmType,
+    this.planTitle,
+  });
+}
 
 class AlarmsScreen extends StatefulWidget {
   const AlarmsScreen({super.key});
@@ -15,7 +35,8 @@ class AlarmsScreen extends StatefulWidget {
 
 class _AlarmsScreenState extends State<AlarmsScreen> {
   final TextEditingController _alarmTitleController = TextEditingController();
-  List<PendingNotificationRequest> _pendingNotifications = [];
+  List<ParsedAlarm> _parsedAlarms = [];
+  bool _isLoading = true;
 
   @override
   void initState() {
@@ -30,16 +51,73 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
   }
 
   Future<void> _loadPendingNotifications() async {
+    setState(() {
+      _isLoading = true;
+    });
+
     final List<PendingNotificationRequest> pending =
         await flutterLocalNotificationsPlugin.pendingNotificationRequests();
+
+    final List<ParsedAlarm> activeAlarms = [];
+    final now = DateTime.now();
+
+    for (var alarm in pending) {
+      try {
+        final payloadData = json.decode(alarm.payload ?? '{}');
+        String alarmType = 'Custom Alarm';
+        String? planTitle;
+        String? scheduledDate;
+        String? scheduledTime;
+
+        if (payloadData.containsKey('planTitle')) {
+          alarmType = 'Study Plan Alarm';
+          planTitle = payloadData['planTitle'];
+        }
+
+        if (payloadData.containsKey('date')) {
+          final scheduledDateTime = DateTime.parse(payloadData['date']);
+
+          if (scheduledDateTime.isAfter(now)) {
+            scheduledDate =
+                '${scheduledDateTime.year}-${scheduledDateTime.month}-${scheduledDateTime.day}';
+            scheduledTime = payloadData['time'];
+            activeAlarms.add(
+              ParsedAlarm(
+                id: alarm.id,
+                title: alarm.title ?? 'Unnamed Alarm',
+                date: scheduledDate,
+                time: scheduledTime,
+                alarmType: alarmType,
+                planTitle: planTitle,
+              ),
+            );
+          } else {
+            // Cancel expired alarms
+            await flutterLocalNotificationsPlugin.cancel(alarm.id);
+          }
+        }
+      } catch (e) {
+        print('DEBUG: Failed to parse payload for alarm ${alarm.id}: $e');
+      }
+    }
+
+    // Sort alarms by type and then by plan title for consistent grouping
+    activeAlarms.sort((a, b) {
+      int typeCompare = a.alarmType.compareTo(b.alarmType);
+      if (typeCompare != 0) return typeCompare;
+      if (a.planTitle != null && b.planTitle != null) {
+        return a.planTitle!.compareTo(b.planTitle!);
+      }
+      return 0;
+    });
+
     setState(() {
-      _pendingNotifications = pending;
+      _parsedAlarms = activeAlarms;
+      _isLoading = false;
     });
   }
 
-  Future<void> _showAlarmDialog({
-    PendingNotificationRequest? alarmToEdit,
-  }) async {
+  Future<void> _showAlarmDialog({ParsedAlarm? alarmToEdit}) async {
     final TextEditingController titleController = TextEditingController();
     TimeOfDay selectedTime = TimeOfDay.now();
     DateTime selectedDate = DateTime.now();
@@ -47,8 +125,7 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
 
     if (alarmToEdit != null) {
       dialogTitle = 'Edit Alarm';
-      titleController.text = alarmToEdit.title ?? '';
-      // We can't pre-fill date/time reliably from pending requests, so just default to now.
+      titleController.text = alarmToEdit.title;
     }
 
     await showDialog(
@@ -198,7 +275,6 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
             importance: Importance.max,
             priority: Priority.high,
             ticker: 'Custom Alarm',
-            sound: RawResourceAndroidNotificationSound('alarm_sound'),
           );
       const DarwinNotificationDetails iOSDetails = DarwinNotificationDetails();
       final NotificationDetails platformDetails = NotificationDetails(
@@ -210,6 +286,7 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
         'title': alarmTitle,
         'date': scheduledDate.toIso8601String(),
         'time': time.format(context),
+        'alarmId': alarmId,
       });
 
       await flutterLocalNotificationsPlugin.zonedSchedule(
@@ -254,6 +331,10 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Group alarms by type (Custom or Study Plan)
+    final Map<String, List<ParsedAlarm>> groupedAlarms = _parsedAlarms
+        .groupListsBy((alarm) => alarm.alarmType);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('My Alarms'),
@@ -267,74 +348,88 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
       ),
       body: Padding(
         padding: const EdgeInsets.all(16.0),
-        child: Column(
-          children: [
-            Expanded(
-              child: _pendingNotifications.isEmpty
-                  ? const Center(child: Text('No alarms scheduled.'))
-                  : ListView.builder(
-                      itemCount: _pendingNotifications.length,
-                      itemBuilder: (context, index) {
-                        final alarm = _pendingNotifications[index];
-                        String? scheduledDate;
-                        String? scheduledTime;
-
-                        try {
-                          final payloadData = json.decode(
-                            alarm.payload ?? '{}',
-                          );
-                          if (payloadData.containsKey('date')) {
-                            final parsedDate = DateTime.parse(
-                              payloadData['date'],
-                            );
-                            scheduledDate =
-                                '${parsedDate.year}-${parsedDate.month}-${parsedDate.day}';
-                          }
-                          if (payloadData.containsKey('time')) {
-                            scheduledTime = payloadData['time'];
-                          }
-                        } catch (e) {
-                          // Silently ignore if payload is not a valid JSON
-                        }
-
-                        return ListTile(
-                          title: Text(alarm.title ?? 'Unnamed Alarm'),
-                          // FIX: Subtitle to display the scheduled time and date from the payload
-                          subtitle: Text(
-                            'Scheduled for: ${scheduledDate ?? 'N/A'} at ${scheduledTime ?? 'N/A'}',
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(
-                                  Icons.edit,
-                                  color: Colors.blue,
-                                ),
-                                onPressed: () {
-                                  _showAlarmDialog(alarmToEdit: alarm);
-                                },
-                              ),
-                              IconButton(
-                                icon: const Icon(
-                                  Icons.cancel,
-                                  color: Colors.red,
-                                ),
-                                onPressed: () => _cancelAlarm(alarm.id),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
+        child: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : _parsedAlarms.isEmpty
+            ? const Center(child: Text('No alarms scheduled.'))
+            : ListView(
+                children: [
+                  if (groupedAlarms.containsKey('Study Plan Alarm'))
+                    _buildAlarmGroup(
+                      'Study Plan Alarms',
+                      groupedAlarms['Study Plan Alarm']!,
                     ),
-            ),
-          ],
-        ),
+                  if (groupedAlarms.containsKey('Custom Alarm'))
+                    _buildAlarmGroup(
+                      'Custom Alarms',
+                      groupedAlarms['Custom Alarm']!,
+                    ),
+                ],
+              ),
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => _showAlarmDialog(),
         tooltip: 'Add new alarm',
         child: const Icon(Icons.alarm_add),
+      ),
+    );
+  }
+
+  Widget _buildAlarmGroup(String title, List<ParsedAlarm> alarms) {
+    // Group study plan alarms by plan title
+    final Map<String?, List<ParsedAlarm>> alarmsByPlan = alarms.groupListsBy(
+      (alarm) => alarm.planTitle,
+    );
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16.0),
+      elevation: 2,
+      child: ExpansionTile(
+        initiallyExpanded: true,
+        title: Text(title, style: Theme.of(context).textTheme.titleLarge),
+        children: alarmsByPlan.keys.map((planTitle) {
+          final planAlarms = alarmsByPlan[planTitle]!;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (planTitle != null && title == 'Study Plan Alarms')
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16.0,
+                    vertical: 8.0,
+                  ),
+                  child: Text(
+                    'Plan: $planTitle',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ...planAlarms.map((alarm) {
+                return ListTile(
+                  title: Text(alarm.title),
+                  subtitle: Text(
+                    'Scheduled for: ${alarm.date ?? 'N/A'} at ${alarm.time ?? 'N/A'}',
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.edit, color: Colors.blue),
+                        onPressed: () {
+                          _showAlarmDialog(alarmToEdit: alarm);
+                        },
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.cancel, color: Colors.red),
+                        onPressed: () => _cancelAlarm(alarm.id),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+              const Divider(),
+            ],
+          );
+        }).toList(),
       ),
     );
   }

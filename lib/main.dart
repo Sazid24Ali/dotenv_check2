@@ -7,6 +7,8 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:dotenv_check/screens/main_screen.dart';
 import 'package:dotenv_check/notification_service.dart';
+import 'package:dotenv_check/screens/alarm_ring_screen.dart';
+import 'dart:convert';
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
@@ -14,6 +16,17 @@ final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
 @pragma('vm:entry-point')
 void notificationTapBackground(NotificationResponse notificationResponse) {
   if (notificationResponse.payload != null) {
+    final payloadData = json.decode(notificationResponse.payload!);
+    if (payloadData['alarmId'] != null && payloadData['title'] != null) {
+      runApp(
+        MaterialApp(
+          home: AlarmRingScreen(
+            alarmTitle: payloadData['title'],
+            alarmId: payloadData['alarmId'],
+          ),
+        ),
+      );
+    }
     debugPrint(
       'notificationTapBackground payload: ${notificationResponse.payload}',
     );
